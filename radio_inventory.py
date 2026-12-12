@@ -5,6 +5,7 @@ import sqlite3
 from flask import Blueprint, request, render_template_string
 
 import radio_catalog
+import public_radio_lookup,opencellid_pilot
 DB=radio_catalog.DB
 OPERATORS=radio_catalog.OPERATORS
 LIMIT=radio_catalog.LIMIT
@@ -34,7 +35,20 @@ HTML="""<!doctype html>
 <div class="table"><table><thead><tr><th>Station</th><th>Operator</th><th>Technology</th><th>Site type</th><th>Power</th><th>Site sheet</th><th>LV95 (E / N)</th></tr></thead><tbody>
 {% for r in data.rows %}<tr><td>{{ r.name }}</td><td>{{ r.operator }}</td><td>{{ r.technology }}</td><td>{{ r.site_type }}</td><td>{{ r.power }}</td><td>{{ r.site_sheet }}</td><td>{{ r.east|round(0)|int }} / {{ r.north|round(0)|int }}</td></tr>{% endfor %}</tbody></table></div>
 {% else %}<p>No matching station labels.</p>{% endif %}{% endif %}
-</section><p class="muted"><small>Public inventory features may include multiple records for the same station. No physical serving antenna is inferred. Google cell estimates remain independent.</small></p></main></body></html>"""
+</section>
+<section class="panel"><h2>OpenCellID offline radio lookup</h2>
+<p class="muted">Swiss MCC 228. Public infrastructure references only, no subscriber lookup or external request. <a href="https://opencellid.org/">OpenCellID</a> · <a href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a> (filtered and normalized).</p>
+{% if ocid.status=='available' %}<p>{{ ocid.records }} radio records · {% for tech,n in ocid.technologies.items() %}{{ tech }}: {{ n }}{% if not loop.last %} · {% endif %}{% endfor %}</p>
+<form method="post" action="/radio-inventory/cell">
+<label>Radio<select name="radio">{% for tech in ['GSM','UMTS','LTE','NR'] %}<option{% if tech==fields.radio %} selected{% endif %}>{{ tech }}</option>{% endfor %}</select></label>
+{% for name,label in [('mnc','MNC'),('area','LAC / TAC'),('cell','Cell identifier')] %}<label>{{ label }} (decimal)<input name="{{ name }}" inputmode="numeric" maxlength="12" pattern="[0-9]{1,12}" value="{{ fields[name] }}" required autocomplete="off"></label>{% endfor %}<button type="submit">Find public cell record</button></form>
+{% else %}<p>OpenCellID snapshot unavailable.</p>{% endif %}
+{% if cell_error %}<p class="error">{{ cell_error }}</p>{% endif %}
+{% if cell_result %}<p>{{ cell_result.status|replace('_',' ') }} · {{ cell_result.operator or 'Operator not mapped' }}</p>
+{% if cell_result.status=='exact_record' %}<p>{{ cell_result.radio }} · MCC {{ cell_result.mcc }} / MNC {{ cell_result.mnc }} / area {{ cell_result.area }} / cell {{ cell_result.cell }} · {{ cell_result.record.samples }} measurements · last seen {{ cell_result.last_seen_iso }} · estimated range {{ cell_result.record.estimated_range }} m (not accuracy)</p>
+<h2>Nearby BAKOM infrastructure candidates</h2><p class="muted">{{ cell_result.nearby.note }}</p>
+{% if cell_result.nearby['items'] %}<div class="table"><table><thead><tr><th>Station</th><th>Technology</th><th>Site type</th><th>Distance from estimate</th></tr></thead><tbody>{% for r in cell_result.nearby['items'] %}<tr><td>{{ r.name }}</td><td>{{ r.technology }}</td><td>{{ r.site_type }}</td><td>{{ r.distance_m }} m</td></tr>{% endfor %}</tbody></table></div>{% else %}<p>No matching public station candidates.</p>{% endif %}
+{% endif %}{% endif %}</section><p class="muted"><small>Public inventory features may include multiple records for the same station. No physical serving antenna is inferred. Google cell estimates remain independent.</small></p></main></body></html>"""
 
 @bp.get('/radio-inventory')
 def page():
@@ -47,4 +61,18 @@ def page():
         error='Enter a valid public station prefix of at least three characters and a supported operator.';status=400
     except (sqlite3.Error,OSError,KeyError):
         error='Local public inventory unavailable. Please retry later.';status=503
-    return render_template_string(HTML,data=data,error=error,station=station[:200],operator=operator,operators=OPERATORS),status,{'Cache-Control':'no-store'}
+    return render_template_string(HTML,data=data,error=error,station=station[:200],operator=operator,operators=OPERATORS,ocid=opencellid_pilot.overview(),fields=dict(radio='LTE',mnc='',area='',cell=''),cell_result=None,cell_error=None),status,{'Cache-Control':'no-store'}
+
+@bp.post('/radio-inventory/cell')
+def cell_page():
+    from datetime import datetime,timezone
+    fields={k:(request.form.get(k) or '')[:12] for k in ('radio','mnc','area','cell')}
+    result=None;error=None;status=200
+    try:
+        if set(request.form)!=set(fields) or any(len(request.form.getlist(k))!=1 or len(request.form[k])>12 for k in fields):raise ValueError()
+        result=public_radio_lookup.report(fields)
+        if result['status']=='exact_record':
+            result['last_seen_iso']=datetime.fromtimestamp(result['record']['last_seen'],timezone.utc).isoformat()
+    except ValueError:
+        error='Supply valid complete public radio identifiers.';status=400
+    return render_template_string(HTML,data=None,error=None,station='',operator='',operators=OPERATORS,ocid=opencellid_pilot.overview(),fields=fields,cell_result=result,cell_error=error),status,{'Cache-Control':'no-store'}
