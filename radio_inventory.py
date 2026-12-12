@@ -4,35 +4,14 @@ from contextlib import closing
 import sqlite3
 from flask import Blueprint, request, render_template_string
 
-DB=Path('/var/lib/nvi-bakom/bakom.sqlite3')
-OPERATORS=('Swisscom','Sunrise','Salt','Other')
-LIMIT=50
+import radio_catalog
+DB=radio_catalog.DB
+OPERATORS=radio_catalog.OPERATORS
+LIMIT=radio_catalog.LIMIT
 bp=Blueprint('radio_inventory',__name__)
 
 def catalog(name='',operator='',path=None):
-    path=DB if path is None else path
-    if not isinstance(name,str) or len(name)>200 or any(ord(x)<32 for x in name):
-        raise ValueError('Enter a valid public station label.')
-    if operator not in ('',)+OPERATORS:
-        raise ValueError('Unknown operator.')
-    with closing(sqlite3.connect('file:'+str(path)+'?mode=ro',uri=True,timeout=3)) as db:
-        db.row_factory=sqlite3.Row
-        meta=dict(db.execute('SELECT key,value FROM metadata'))
-        counts=dict(db.execute('SELECT operator,count(*) FROM station GROUP BY operator'))
-        if sum(counts.values())!=int(meta['features']):
-            raise ValueError('Inventory validation failed.')
-        rows=[]
-        if name:
-            if len(name)<3:raise ValueError('Enter at least three characters of a public station label.')
-            # Treat wildcard characters literally, with a bounded prefix search.
-            prefix=name.replace('\\','\\\\').replace('%','\\%').replace('_','\\_')+'%'
-            sql="SELECT name,operator,east,north,technology,site_type,power,site_sheet,adaptive FROM station WHERE name LIKE ? ESCAPE '\\'"
-            args=[prefix]
-            if operator:
-                sql+=' AND operator=?';args.append(operator)
-            sql+=' ORDER BY name COLLATE NOCASE,id LIMIT ?';args.append(LIMIT+1)
-            rows=[dict(r) for r in db.execute(sql,args)]
-        return dict(meta=meta,counts=counts,rows=rows[:LIMIT],limited=len(rows)>LIMIT)
+    return radio_catalog.catalog(name,operator,DB if path is None else path)
 
 HTML="""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -45,13 +24,13 @@ HTML="""<!doctype html>
 <p class="muted">Official OFCOM / BAKOM public station inventory. This is not a subscriber locator or a verified serving-cell mapping.</p>
 {% if data %}
 <section class="panel"><h2>Local inventory</h2><div class="metrics"><div class="metric"><strong>{{ data.meta.features }}</strong>Published records</div>{% for op,n in data.counts.items() %}<div class="metric"><strong>{{ n }}</strong>{{ op }}</div>{% endfor %}</div>
-<p class="muted">Source published: {{ data.meta.published }} · Imported: {{ data.meta.imported }} UTC<br><a href="https://opendata.swiss/en/dataset/mobilfunkanlagen" target="_blank" rel="noopener noreferrer">Official OFCOM dataset</a> · <a href="https://carteantennesuisse.ch/" target="_blank" rel="noopener noreferrer">Carte Antenne Suisse (independent reference)</a></p></section>
+<p class="muted">Source published: {{ data.meta.published }} · Imported: {{ data.meta.imported }} UTC · Snapshot freshness: {{ data.freshness|replace('_',' ') }} · Catalog interface v{{ data.catalog_version }}<br><a href="https://opendata.swiss/en/dataset/mobilfunkanlagen" target="_blank" rel="noopener noreferrer">Official OFCOM dataset</a> · <a href="https://carteantennesuisse.ch/" target="_blank" rel="noopener noreferrer">Carte Antenne Suisse (independent reference)</a></p></section>
 {% endif %}
 <section class="panel"><h2>Search public station labels</h2><form method="get" action="/radio-inventory"><label>Station name / prefix<input type="text" name="station" maxlength="200" minlength="3" placeholder="e.g. Salt BE_" value="{{ station }}" required autocomplete="off"></label><label>Operator<select name="operator"><option value="">All operators</option>{% for op in operators %}<option value="{{ op }}"{% if op==operator %} selected{% endif %}>{{ op }}</option>{% endfor %}</select></label><button type="submit">Search inventory</button></form>
 <p class="muted">Enter a published infrastructure name, not a phone number, IMSI or ECI. The search does not call Google or query registration records.</p>
 {% if error %}<p class="error">{{ error }}</p>{% endif %}
 {% if data and station %}{% if data.rows %}
-<p>{{ data.rows|length }} matching records{% if data.limited %} (limit reached; refine the station prefix){% endif %}.</p>
+<p>{% if data.match=='unique_exact' %}One exact published label. {% elif data.match=='ambiguous_exact' %}Multiple records share the exact label. {% else %}Prefix matches only. {% endif %}{{ data.rows|length }} matching records{% if data.limited %} (limit reached; refine the station prefix){% endif %}.</p>
 <div class="table"><table><thead><tr><th>Station</th><th>Operator</th><th>Technology</th><th>Site type</th><th>Power</th><th>Site sheet</th><th>LV95 (E / N)</th></tr></thead><tbody>
 {% for r in data.rows %}<tr><td>{{ r.name }}</td><td>{{ r.operator }}</td><td>{{ r.technology }}</td><td>{{ r.site_type }}</td><td>{{ r.power }}</td><td>{{ r.site_sheet }}</td><td>{{ r.east|round(0)|int }} / {{ r.north|round(0)|int }}</td></tr>{% endfor %}</tbody></table></div>
 {% else %}<p>No matching station labels.</p>{% endif %}{% endif %}
