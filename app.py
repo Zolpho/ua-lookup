@@ -40,6 +40,8 @@ logging.basicConfig(
 )
 log = logging.getLogger(__name__)
 app = Flask(__name__)
+from radio_inventory import bp as radio_inventory_bp
+app.register_blueprint(radio_inventory_bp)
 
 GOOGLE_API_KEY   = _require_env("GOOGLE_API_KEY")
 EMS_ALLOWED_IPS  = os.environ.get("EMS_ALLOWED_IPS", "")
@@ -977,6 +979,7 @@ details[open] summary{margin-bottom:.4rem}
 <nav class="tabs" aria-label="UA Lookup pages">
   <a class="active" href="/">Subscriber lookup</a>
   <a href="/mmtel-monitor">Missing MMTEL (24h)</a>
+  <a href="/radio-inventory">Radio inventory</a>
 </nav>
 <form method="get" action="/">
   <input type="text" name="q" value="{{ query|e }}"
@@ -1205,6 +1208,7 @@ details code{display:block;max-width:520px;white-space:normal;overflow-wrap:anyw
 <nav class="tabs" aria-label="UA Lookup pages">
   <a href="/">Subscriber lookup</a>
   <a class="active" href="/mmtel-monitor">Missing MMTEL (24h)</a>
+  <a href="/radio-inventory">Radio inventory</a>
 </nav>
 
 {% if error %}<div class="error">⚠ Monitor refresh failed: {{ error }}</div>{% endif %}
